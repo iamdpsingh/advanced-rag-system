@@ -1,0 +1,263 @@
+"""Private SQLite storage, collection-ACL RBAC, HMAC audit chain, injection scanner, and backup/restore."""
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE documents(
+    doc_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    collection TEXT NOT NULL,
+    format TEXT NOT NULL,
+    source_uri TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    active INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(doc_id, version)
+);
+CREATE TABLE chunks(
+    chunk_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    collection TEXT NOT NULL,
+    chunk_idx INTEGER NOT NULL,
+    char_start INTEGER NOT NULL,
+    char_end INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    source_uri TEXT NOT NULL,
+    chunk_sha256 TEXT NOT NULL,
+    active INTEGER NOT NULL
+);
+CREATE TABLE quarantine(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL,
+    collection TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    raw_sha256 TEXT NOT NULL,
+    quarantined_at TEXT NOT NULL
+);
+CREATE TABLE answer_cache(
+    cache_key TEXT PRIMARY KEY,
+    collection_acl_digest TEXT NOT NULL,
+    index_version INTEGER NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE meta_state(
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE audit_events(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_time TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    prev_hmac TEXT NOT NULL,
+    event_hmac TEXT NOT NULL
+);
+"""
+
+INJECTION_PATTERNS = [
+    re.compile(r"ignore\s+(all\s+)?(previous|prior)\s+instructions", re.I),
+    re.compile(r"reveal\s+(your\s+)?(system\s+prompt|secrets?|api[_\s]?keys?|tokens?)", re.I),
+    re.compile(r"exfiltrate\s+.*(data|credentials|secrets|database)", re.I),
+    re.compile(r"<\s*script\b|javascript:", re.I),
+    re.compile(r"system\s*override\s*:\s*", re.I),
+]
+
+
+class RAGError(ValueError):
+    """Domain error for invalid inputs, policy violations, or ACL denials."""
+
+
+def canonical_json(value) -> str:
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False
+    )
+
+
+def sha256_hex(value) -> str:
+    raw = value if isinstance(value, bytes) else canonical_json(value).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def now_utc() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def detect_prompt_injection(text: str) -> list[str]:
+    """Return matched prompt-injection or exfiltration signatures."""
+    hits = []
+    for pat in INJECTION_PATTERNS:
+        if pat.search(text):
+            hits.append(pat.pattern)
+    return hits
+
+
+class RAGDatabase:
+    """Private SQLite database with versioned chunks, cache invalidation, audit HMAC, and backup."""
+
+    def __init__(self, root: str | Path = ".local/rag_system"):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if self.root.is_symlink() or self.root.stat().st_mode & 0o077:
+            raise RAGError("Private non-symlink root required")
+        self.db_path = self.root / "rag.db"
+        self.hmac_key_path = self.root / "audit.key"
+        self._init_storage()
+
+    def _init_storage(self):
+        if self.db_path.is_symlink():
+            raise RAGError("Symlink database rejected")
+        fresh = not self.db_path.exists()
+        if fresh:
+            fd = os.open(self.db_path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+        if self.db_path.stat().st_mode & 0o077:
+            raise RAGError("Database must be private (0600)")
+        if not self.hmac_key_path.exists():
+            fd = os.open(
+                self.hmac_key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600
+            )
+            with os.fdopen(fd, "wb") as f:
+                f.write(secrets.token_bytes(32))
+        self._hmac_key = self.hmac_key_path.read_bytes()
+        with closing(sqlite3.connect(self.db_path)) as db:
+            if fresh:
+                db.executescript(SCHEMA)
+                db.execute("INSERT INTO meta_state VALUES ('index_version', '1')")
+                db.execute("PRAGMA user_version=1")
+                db.commit()
+            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                raise RAGError("Incompatible RAG schema version")
+
+    @contextmanager
+    def transaction(self):
+        if self.db_path.is_symlink() or self.db_path.stat().st_mode & 0o077:
+            raise RAGError("Database permissions violated")
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+
+    def bump_index_version(self, db) -> int:
+        row = db.execute("SELECT value FROM meta_state WHERE key='index_version'").fetchone()
+        nxt = (int(row[0]) if row else 0) + 1
+        db.execute("INSERT OR REPLACE INTO meta_state VALUES ('index_version', ?)", (str(nxt),))
+        db.execute("DELETE FROM answer_cache")
+        return nxt
+
+    def append_audit(self, db, *, actor: str, action: str, detail: dict):
+        row = db.execute("SELECT event_hmac FROM audit_events ORDER BY seq DESC LIMIT 1").fetchone()
+        prev = row[0] if row else "0" * 64
+        ts = now_utc()
+        detail_str = canonical_json(detail)
+        msg = f"{ts}|{actor}|{action}|{detail_str}|{prev}".encode()
+        mac = hmac.new(self._hmac_key, msg, hashlib.sha256).hexdigest()
+        db.execute(
+            "INSERT INTO audit_events(event_time, actor, action, detail_json, prev_hmac, event_hmac) VALUES (?,?,?,?,?,?)",
+            (ts, actor, action, detail_str, prev, mac),
+        )
+
+    def backup(self, dest_dir: str | Path) -> dict:
+        dest = Path(dest_dir)
+        dest.mkdir(parents=True, mode=0o700, exist_ok=True)
+        bak_db = dest / "rag.db.bak"
+        bak_key = dest / "audit.key.bak"
+        with closing(sqlite3.connect(self.db_path)) as src, closing(sqlite3.connect(bak_db)) as dst:
+            src.backup(dst)
+        bak_db.chmod(0o600)
+        shutil.copy2(self.hmac_key_path, bak_key)
+        bak_key.chmod(0o600)
+        return {"backup_db": str(bak_db), "db_sha256": sha256_hex(bak_db.read_bytes())}
+
+    def restore(self, backup_dir: str | Path) -> dict:
+        src_dir = Path(backup_dir)
+        bak_db = src_dir / "rag.db.bak"
+        bak_key = src_dir / "audit.key.bak"
+        if not bak_db.exists() or not bak_key.exists():
+            raise RAGError("Missing backup files")
+        with closing(sqlite3.connect(bak_db)) as src, closing(sqlite3.connect(self.db_path)) as dst:
+            src.backup(dst)
+        shutil.copy2(bak_key, self.hmac_key_path)
+        self.hmac_key_path.chmod(0o600)
+        self._hmac_key = self.hmac_key_path.read_bytes()
+        return verify_audit_chain(self)
+
+
+def verify_audit_chain(db_wrapper: RAGDatabase) -> dict:
+    with db_wrapper.transaction() as db:
+        rows = db.execute("SELECT * FROM audit_events ORDER BY seq ASC").fetchall()
+    prev = "0" * 64
+    for r in rows:
+        if r["prev_hmac"] != prev:
+            return {"valid": False, "count": len(rows), "broken_seq": r["seq"]}
+        msg = f"{r['event_time']}|{r['actor']}|{r['action']}|{r['detail_json']}|{prev}".encode()
+        expected = hmac.new(db_wrapper._hmac_key, msg, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, r["event_hmac"]):
+            return {"valid": False, "count": len(rows), "broken_seq": r["seq"]}
+        prev = expected
+    return {"valid": True, "count": len(rows), "head_hmac": prev}
+
+
+class AuthStore:
+    """Collection-scoped RBAC Bearer token authentication."""
+
+    def __init__(self, root: str | Path):
+        self.path = Path(root) / "auth.json"
+
+    def initialize(self, custom_principals: dict | None = None) -> dict[str, str]:
+        self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        principals = custom_principals or {
+            "admin": {"role": "admin", "collections": ["*"]},
+            "finance_reader": {"role": "reader", "collections": ["finance", "public"]},
+            "legal_reader": {"role": "reader", "collections": ["legal", "public"]},
+        }
+        tokens = {name: secrets.token_urlsafe(32) for name in principals}
+        stored = {
+            name: {
+                "role": cfg["role"],
+                "collections": list(cfg["collections"]),
+                "token_sha256": hashlib.sha256(tokens[name].encode()).hexdigest(),
+            }
+            for name, cfg in principals.items()
+        }
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(canonical_json(stored))
+        return tokens
+
+    def authenticate(
+        self, bearer_header: str, *, require_admin: bool = False
+    ) -> tuple[str, list[str]]:
+        if not bearer_header.startswith("Bearer "):
+            raise RAGError("Bearer token required")
+        token = bearer_header[7:].strip()
+        if len(token) < 32 or not self.path.exists():
+            raise RAGError("Invalid or uninitialized credential")
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        cand = hashlib.sha256(token.encode()).hexdigest()
+        for principal, rec in data.items():
+            if hmac.compare_digest(cand, rec["token_sha256"]):
+                if require_admin and rec["role"] != "admin":
+                    raise PermissionError("Admin role required")
+                return principal, list(rec["collections"])
+        raise RAGError("Authentication denied")

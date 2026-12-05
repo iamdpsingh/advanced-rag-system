@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "advanced-rag-system"
+version = "0.2.0"
+description = "Component 82: Standalone Advanced RAG System with hybrid BM25+semantic retrieval, reranking, collection ACLs, conflict/abstention gating, and provenance"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Dhruv Pratap Singh"}]
+dependencies = [
+    "defusedxml>=0.7.1,<1",
+    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
+    "numpy>=2.2,<3",
+    "pydantic>=2.12,<3",
+    "scikit-learn>=1.6,<2",
+    "uvicorn>=0.34,<1",
+]
+
+[project.urls]
+Repository = "https://github.com/iamdpsingh/advanced-rag-system"
+LinkedIn = "https://in.linkedin.com/in/dhruvpratapsingh30"
+Portfolio = "https://iamdpsingh.vercel.app/"
+
+[project.scripts]
+rag-system = "advanced_rag_system.cli:main"
+
+[dependency-groups]
+dev = [
+    "pip-audit>=2.9,<3",
+    "pytest>=8.3,<10",
+    "pytest-cov>=6,<8",
+    "ruff>=0.11,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/advanced_rag_system"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106"]
+"scripts/*" = ["S101", "S105", "S106"]

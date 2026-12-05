@@ -1,7 +1,7 @@
 .venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.local/
 __pycache__/
-.env
-*.key
-*.db
-node_modules/
-dist/
+*.pyc

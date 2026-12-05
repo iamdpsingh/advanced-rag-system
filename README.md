@@ -1,11 +1,28 @@
 # Advanced RAG System
 
-Component/project **82** of the financial platform. This repository is prepared for a full standalone industrial project as well as a reusable component. **Planning stage: implementation has not started; no completed product or test results are claimed.**
+Component/project **82** of the Global Financial Intelligence & Quantitative Trading Platform — a standalone, collection-isolated knowledge retrieval, reranking, and claim-verification system.
 
-[Project requirements](docs/REQUIREMENTS.md) · [Central registry](https://github.com/iamdpsingh/financial-platform-context/blob/main/COMPONENT_REGISTRY.md)
+## Capabilities
 
-## Owner and license
+- **Multi-Format Provenance Ingestion:** Parses UTF-8 `text`, `markdown`, `json`, and `xml` (`defusedxml`) into overlapping chunks with exact character spans, `doc_id`, `version`, `source_uri`, `published_at`, and SHA-256 digests. Supports versioned updates and deletions with automatic cache invalidation.
+- **Hybrid Retrieval & Reranking:** Combines Okapi BM25 + TF-IDF/LSA semantic cosine similarity via Reciprocal Rank Fusion (RRF) and query-coverage reranking.
+- **Collection ACL Isolation & Security:** Enforces per-principal collection ACLs prior to retrieval and cache lookup, scans for prompt injection and exfiltration patterns, logs an HMAC-SHA256 audit chain, and provides FastAPI + CLI + SDK interfaces.
+- **Grounding, Conflicts & Abstention:** Surfaces cross-document numeric conflicts, staleness warnings, and abstains cleanly when evidence falls below `min_confidence`.
+
+[Technical Specification](docs/SPECIFICATION.md) · [Evaluation](docs/EVALUATION.md) · [Runbook](docs/RUNBOOK.md) · [Requirements](docs/REQUIREMENTS.md)
+
+## Quickstart & Verification
+
+```sh
+uv sync --locked --python 3.12
+uv run ruff check .
+uv run pytest -q --cov=advanced_rag_system --cov-fail-under=90
+uv run python scripts/smoke.py
+uv run python scripts/benchmark.py
+```
+
+## Owner and License
 
 Owned and maintained by **Dhruv Pratap Singh**. [GitHub](https://github.com/iamdpsingh) · [LinkedIn](https://in.linkedin.com/in/dhruvpratapsingh30) · [Portfolio](https://iamdpsingh.vercel.app/).
 
-[MIT License](LICENSE). Profile attribution adds no restrictions to the MIT terms. Third-party dependencies, datasets and examples retain their own terms.
+[MIT License](LICENSE).
