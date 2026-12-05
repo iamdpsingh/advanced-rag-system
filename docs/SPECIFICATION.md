@@ -23,3 +23,8 @@ Versioned Documents (Text/MD/JSON/XML) -> Injection Scanner & Provenance Chunker
 
 - Citations establish exact source traceability and lexical/semantic support, not external factual truth.
 - Local TF-IDF/LSA dense vectors provide zero-dependency reproducible offline retrieval; external LLM generation endpoints require explicit operator configuration.
+
+
+## Restore safety correction — 2026-12-05
+
+Restore validates a private staging snapshot (SQLite integrity, foreign keys, exact schema/version and HMAC audit chain) before publishing the database through SQLite's transactional backup API. Invalid backups and interrupted publication leave the live database and audit key unchanged. Restore accepts backups belonging to the existing audit-key identity; it never swaps the live key as part of database publication. A backup with a different key is rejected. Disaster recovery on a new host requires securely provisioning the original private audit key before opening the workspace. Keep keys and backups outside Git.

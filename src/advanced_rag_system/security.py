@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import tempfile
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -190,16 +191,58 @@ class RAGDatabase:
         return {"backup_db": str(bak_db), "db_sha256": sha256_hex(bak_db.read_bytes())}
 
     def restore(self, backup_dir: str | Path) -> dict:
+        """Validate a private snapshot before atomically restoring this workspace's DB.
+
+        The existing audit key stays in place. Cross-workspace/key rotation restores
+        are rejected rather than attempting a non-atomic two-file replacement.
+        """
         src_dir = Path(backup_dir)
         bak_db = src_dir / "rag.db.bak"
         bak_key = src_dir / "audit.key.bak"
-        if not bak_db.exists() or not bak_key.exists():
+        if any(p.is_symlink() or not p.is_file() for p in (bak_db, bak_key)):
             raise RAGError("Missing backup files")
-        with closing(sqlite3.connect(bak_db)) as src, closing(sqlite3.connect(self.db_path)) as dst:
-            src.backup(dst)
-        shutil.copy2(bak_key, self.hmac_key_path)
-        self.hmac_key_path.chmod(0o600)
-        self._hmac_key = self.hmac_key_path.read_bytes()
+        backup_key = bak_key.read_bytes()
+        if not hmac.compare_digest(backup_key, self._hmac_key):
+            raise RAGError("Backup audit key does not match this workspace")
+        with tempfile.TemporaryDirectory(prefix=".restore-", dir=self.root) as directory:
+            stage = RAGDatabase(directory)
+            try:
+                with (
+                    closing(
+                        sqlite3.connect(bak_db.absolute().as_uri() + "?mode=ro", uri=True)
+                    ) as src,
+                    closing(sqlite3.connect(stage.db_path)) as dst,
+                ):
+                    src.backup(dst)
+                    if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise RAGError("Backup database integrity failure")
+                    if dst.execute("PRAGMA foreign_key_check").fetchall():
+                        raise RAGError("Backup foreign-key integrity failure")
+                    if dst.execute("PRAGMA user_version").fetchone()[0] != 1:
+                        raise RAGError("Incompatible backup schema version")
+                    schema_query = (
+                        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                        "WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name"
+                    )
+                    with closing(sqlite3.connect(":memory:")) as expected:
+                        expected.executescript(SCHEMA)
+                        if (
+                            dst.execute(schema_query).fetchall()
+                            != expected.execute(schema_query).fetchall()
+                        ):
+                            raise RAGError("Incompatible backup schema")
+                stage._hmac_key = backup_key
+                if not verify_audit_chain(stage)["valid"]:
+                    raise RAGError("Backup audit chain integrity failure")
+                # SQLite backup publishes in a single destination transaction. No
+                # live DB/key file is touched until all staging checks have passed.
+                with (
+                    closing(sqlite3.connect(stage.db_path)) as src,
+                    closing(sqlite3.connect(self.db_path)) as dst,
+                ):
+                    src.backup(dst)
+            except sqlite3.DatabaseError as exc:
+                raise RAGError("Invalid backup database") from exc
         return verify_audit_chain(self)
 
 
