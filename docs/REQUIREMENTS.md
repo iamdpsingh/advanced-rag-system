@@ -1,6 +1,6 @@
 # Advanced RAG System — full-project requirements
 
-Status: planning; implementation and evaluation pending. Stack, supported providers/data and measurable acceptance thresholds must be established before coding. An initial skeleton or CLI demo alone cannot close this full-project scope.
+Status: a bounded v0.2 implementation exists and software gates pass; broader full-project acceptance remains pending. These requirements are not a certification of completion. See the central 2026-12-05 defect-fix verification for exact tested sources and supported limits.
 
 ## Product capability
 
