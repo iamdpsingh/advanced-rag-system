@@ -93,3 +93,65 @@ def test_interrupted_publication_rolls_back_live_database(tmp_path, monkeypatch)
     with pytest.raises(RAGError, match="Invalid backup"):
         db.restore(backup)
     assert db.db_path.read_bytes() == before
+
+
+def test_unsigned_legacy_requires_previously_trusted_digest(tmp_path):
+    db = RAGDatabase(tmp_path / "live")
+    backup = tmp_path / "backup"
+    created = db.backup(backup)
+    assert created["key_included"] is False
+    assert not (backup / "audit.key.bak").exists()
+    (backup / "manifest.json").unlink()
+    key = backup / "audit.key.bak"
+    key.write_bytes(db.hmac_key_path.read_bytes())
+    key.chmod(0o600)
+    with pytest.raises(RAGError, match="previously trusted"):
+        db.restore(backup)
+    with pytest.raises(RAGError, match="hash"):
+        db.restore(backup, legacy_sha256="0" * 64)
+    assert db.restore(backup, legacy_sha256=created["db_sha256"])["valid"]
+
+
+def test_index_metadata_tampering_fails_before_sqlite_import(tmp_path):
+    db = RAGDatabase(tmp_path / "live")
+    backup = tmp_path / "backup"
+    db.backup(backup)
+    with closing(sqlite3.connect(backup / "rag.db.bak")) as conn, conn:
+        conn.execute("UPDATE meta_state SET value='500' WHERE key='index_version'")
+    before = db.db_path.read_bytes()
+    with pytest.raises(RAGError, match="hash"):
+        db.restore(backup)
+    assert db.db_path.read_bytes() == before
+
+
+def test_manifest_duplicate_field_and_cross_workspace_key_fail(tmp_path):
+    first = RAGDatabase(tmp_path / "first")
+    second = RAGDatabase(tmp_path / "second")
+    backup = tmp_path / "backup"
+    first.backup(backup)
+    before = second.db_path.read_bytes()
+    with pytest.raises(RAGError, match="manifest verification"):
+        second.restore(backup)
+    assert second.db_path.read_bytes() == before
+    manifest = backup / "manifest.json"
+    manifest.write_text('{"bytes":1,' + manifest.read_text()[1:])
+    with pytest.raises(RAGError, match="manifest verification"):
+        first.restore(backup)
+
+
+def test_restore_uses_staged_bytes_when_external_file_changes(tmp_path, monkeypatch):
+    db = RAGDatabase(tmp_path / "live")
+    backup = tmp_path / "backup"
+    db.backup(backup)
+    connect = sqlite3.connect
+    hits = []
+
+    def swap(path, *args, **kwargs):
+        if "immutable=1" in str(path):
+            (backup / "rag.db.bak").write_bytes(b"replacement")
+            hits.append(True)
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", swap)
+    assert db.restore(backup)["valid"]
+    assert hits == [True]
