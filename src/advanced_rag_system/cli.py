@@ -21,6 +21,7 @@ def main():
     p.add_argument("--root", default=os.environ.get("RAG_ROOT", ".local/rag_system"))
     p.add_argument("--file")
     p.add_argument("--out")
+    p.add_argument("--legacy-sha256", help="Previously trusted SHA-256 for an unsigned backup")
     p.add_argument("--doc-id")
     p.add_argument("--question")
     p.add_argument("--as-of")
@@ -46,7 +47,7 @@ def main():
         elif args.command == "backup":
             result = db.backup(args.out)
         elif args.command == "restore":
-            result = db.restore(args.file)
+            result = db.restore(args.file, legacy_sha256=args.legacy_sha256)
         else:
             uvicorn.run(create_app(args.root), host="127.0.0.1", port=args.port, access_log=False)
             return

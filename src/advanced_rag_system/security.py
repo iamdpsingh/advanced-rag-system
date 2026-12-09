@@ -6,7 +6,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import sqlite3
 import tempfile
 from contextlib import closing, contextmanager
@@ -119,6 +118,76 @@ def detect_prompt_injection(text: str) -> list[str]:
     return hits
 
 
+BACKUP_LIMIT = 1_000_000_000
+BACKUP_SCHEMA = "rag-signed-backup-v2"
+
+
+def backup_signature(key, manifest):
+    return hmac.new(
+        key, b"rag-snapshot-v2\x00" + canonical_json(manifest).encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def parse_backup_manifest(path, key):
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+        raise RAGError("Private signed backup manifest required")
+
+    def unique(items):
+        result = {}
+        for name, value in items:
+            if name in result:
+                raise ValueError("Duplicate manifest key")
+            result[name] = value
+        return result
+
+    with path.open("rb") as handle:
+        raw = handle.read(4097)
+    if len(raw) > 4096:
+        raise RAGError("Backup manifest exceeds limit")
+    try:
+        manifest = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(manifest, dict) or set(manifest) != {
+            "schema_version",
+            "bytes",
+            "db_sha256",
+            "created_at",
+            "signature",
+        }:
+            raise ValueError("Manifest shape")
+        claimed = manifest.pop("signature")
+        if (
+            manifest["schema_version"] != BACKUP_SCHEMA
+            or type(manifest["bytes"]) is not int
+            or not 0 < manifest["bytes"] <= BACKUP_LIMIT
+            or not re.fullmatch("[0-9a-f]{64}", manifest["db_sha256"])
+            or not isinstance(claimed, str)
+            or not hmac.compare_digest(claimed, backup_signature(key, manifest))
+        ):
+            raise ValueError("Manifest signature")
+        parse_utc(manifest["created_at"])
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise RAGError("Backup manifest verification failed") from exc
+    return manifest
+
+
+def copy_verified_snapshot(source, target, expected_hash, expected_size):
+    if source.is_symlink() or not source.is_file() or source.stat().st_mode & 0o077:
+        raise RAGError("Private backup database required")
+    total = 0
+    checksum = hashlib.sha256()
+    with source.open("rb") as incoming, target.open("xb") as staging:
+        while block := incoming.read(256 * 1024):
+            total += len(block)
+            if total > BACKUP_LIMIT or expected_size is not None and total > expected_size:
+                raise RAGError("Backup byte limit exceeded")
+            checksum.update(block)
+            staging.write(block)
+    if (expected_size is not None and total != expected_size) or not hmac.compare_digest(
+        checksum.hexdigest(), expected_hash
+    ):
+        raise RAGError("Backup database hash verification failed")
+
+
 class RAGDatabase:
     """Private SQLite database with versioned chunks, cache invalidation, audit HMAC, and backup."""
 
@@ -223,39 +292,77 @@ class RAGDatabase:
             raise RAGError("Backup requires a new directory")
         dest.mkdir(parents=True, mode=0o700)
         bak_db = dest / "rag.db.bak"
-        bak_key = dest / "audit.key.bak"
         with closing(sqlite3.connect(self.db_path)) as src, closing(sqlite3.connect(bak_db)) as dst:
             src.backup(dst)
         bak_db.chmod(0o600)
-        shutil.copy2(self.hmac_key_path, bak_key)
-        bak_key.chmod(0o600)
-        return {"backup_db": str(bak_db), "db_sha256": sha256_hex(bak_db.read_bytes())}
+        size = bak_db.stat().st_size
+        if not 0 < size <= BACKUP_LIMIT:
+            raise RAGError("Backup byte limit exceeded")
+        with bak_db.open("rb") as handle:
+            db_hash = hashlib.file_digest(handle, "sha256").hexdigest()
+        manifest = {
+            "schema_version": BACKUP_SCHEMA,
+            "bytes": size,
+            "db_sha256": db_hash,
+            "created_at": now_utc(),
+        }
+        manifest_path = dest / "manifest.json"
+        with os.fdopen(
+            os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            handle.write(
+                canonical_json(
+                    {**manifest, "signature": backup_signature(self._hmac_key, manifest)}
+                )
+                + "\n"
+            )
+        return {
+            "backup_db": str(bak_db),
+            "db_sha256": db_hash,
+            "manifest": str(manifest_path),
+            "key_included": False,
+        }
 
-    def restore(self, backup_dir: str | Path) -> dict:
-        """Validate a private snapshot before atomically restoring this workspace's DB.
-
-        The existing audit key stays in place. Cross-workspace/key rotation restores
-        are rejected rather than attempting a non-atomic two-file replacement.
-        """
+    def restore(self, backup_dir: str | Path, *, legacy_sha256: str | None = None) -> dict:
+        """Validate private snapshot bytes before atomically restoring the same workspace."""
         self._check_storage()
         src_dir = Path(backup_dir)
         if src_dir.is_symlink():
             raise RAGError("Backup directory symlink rejected")
         bak_db = src_dir / "rag.db.bak"
+        manifest_path = src_dir / "manifest.json"
         bak_key = src_dir / "audit.key.bak"
-        if any(p.is_symlink() or not p.is_file() for p in (bak_db, bak_key)):
-            raise RAGError("Missing backup files")
-        if bak_key.stat().st_size != 32 or bak_key.stat().st_mode & 0o077:
-            raise RAGError("Invalid backup key")
-        backup_key = bak_key.read_bytes()
-        if not hmac.compare_digest(backup_key, self._hmac_key):
-            raise RAGError("Backup audit key does not match this workspace")
+        if manifest_path.exists() or manifest_path.is_symlink():
+            if legacy_sha256 is not None or bak_key.exists() or bak_key.is_symlink():
+                raise RAGError("Unexpected legacy inputs for signed backup")
+            manifest = parse_backup_manifest(manifest_path, self._hmac_key)
+            db_hash, expected_size = manifest["db_sha256"], manifest["bytes"]
+        else:
+            if not isinstance(legacy_sha256, str) or not re.fullmatch(
+                "[0-9a-f]{64}", legacy_sha256
+            ):
+                raise RAGError("Legacy backup requires a previously trusted database SHA-256")
+            if (
+                bak_key.is_symlink()
+                or not bak_key.is_file()
+                or bak_key.stat().st_size != 32
+                or bak_key.stat().st_mode & 0o077
+                or not hmac.compare_digest(bak_key.read_bytes(), self._hmac_key)
+            ):
+                raise RAGError("Legacy backup audit key does not match this workspace")
+            db_hash, expected_size = legacy_sha256, None
         with tempfile.TemporaryDirectory(prefix=".restore-", dir=self.root) as directory:
             stage = RAGDatabase(directory)
+            sealed = stage.root / "source.db"
+            copy_verified_snapshot(bak_db, sealed, db_hash, expected_size)
             try:
                 with (
                     closing(
-                        sqlite3.connect(bak_db.absolute().as_uri() + "?mode=ro", uri=True)
+                        sqlite3.connect(
+                            sealed.absolute().as_uri() + "?mode=ro&immutable=1", uri=True
+                        )
                     ) as src,
                     closing(sqlite3.connect(stage.db_path)) as dst,
                 ):
@@ -277,8 +384,8 @@ class RAGDatabase:
                             != expected.execute(schema_query).fetchall()
                         ):
                             raise RAGError("Incompatible backup schema")
-                stage.hmac_key_path.write_bytes(backup_key)
-                stage._hmac_key = backup_key
+                stage.hmac_key_path.write_bytes(self._hmac_key)
+                stage._hmac_key = self._hmac_key
                 if not verify_audit_chain(stage)["valid"]:
                     raise RAGError("Backup audit chain integrity failure")
                 # SQLite backup publishes in a single destination transaction. No
