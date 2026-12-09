@@ -1,0 +1,78 @@
+{
+  "status": "VERIFIED_LOCAL_MATRIX",
+  "component_id": 82,
+  "base_commit": "313855e5a104961bf8b7c40a61d758f88dc35420",
+  "full_project_acceptance": "OPEN",
+  "operating_scope": "local, free public sources/free tiers, deterministic models by default",
+  "tests_py312": 33,
+  "coverage_py312": 91.73419773095624,
+  "checks": [
+    {
+      "check": "lint",
+      "command": [
+        "$PROJECT/.venv/bin/ruff",
+        "check",
+        "."
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "format",
+      "command": [
+        "$PROJECT/.venv/bin/ruff",
+        "format",
+        "--check",
+        "."
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "smoke",
+      "command": [
+        "$PROJECT/.venv/bin/python",
+        "scripts/smoke.py"
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "benchmark",
+      "command": [
+        "$PROJECT/.venv/bin/python",
+        "scripts/benchmark.py"
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "build",
+      "command": [
+        "$WORKSPACE/option-pricer/.venv/bin/python",
+        "-m",
+        "hatchling",
+        "build",
+        "-t",
+        "wheel",
+        "-t",
+        "sdist"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "source_files": {
+    "src/advanced_rag_system/__init__.py": "998d4b770dc166128f2b513eccfc2a9339ce5525e21d87a17042a3291e86c751",
+    "src/advanced_rag_system/answering.py": "d760376b0dc77fcd9cbd859cc2b95187c4a449c840ee02bbc3663fd8183de394",
+    "src/advanced_rag_system/api.py": "8b35ac7827b02a259f3411d25a4568a58018ca4552bf9f04055d9729d781a739",
+    "src/advanced_rag_system/cli.py": "41d6436fee273ab851cf6cedc2644ec5b473228f5fe883f90fbfef92db0d673d",
+    "src/advanced_rag_system/ingestion.py": "05fc6f0958d886b1d0e4fb6b2802bc9a7db38e65076edbaaff36ec5e897c0dc1",
+    "src/advanced_rag_system/retrieval.py": "ae57de226768f5678590135d6e70dd6f22525a12089e04df29f44a013a4ed10c",
+    "src/advanced_rag_system/security.py": "dbb3920b3c7ed01de9260e99b7e6a87fb56b8a1f56f7a84e7c563f5cccc70a54",
+    "tests/test_rag.py": "635f998a71626deb5d30ba84fed8d6f2fb4de7276e896ebb47b958667a9774b4",
+    "tests/test_restore_regressions.py": "7f1d7ea82b907a6d0dd9d07ba91ef2adb6d957ef02ec932a58a451f44ebfd92e",
+    "tests/test_temporal_access.py": "fcd4b8a8f71574cd8c067b5204f515437ccc3114bb45f3052e4cb9828653e0d8",
+    "pyproject.toml": "c5e4d74c9ffd4cfe75f7c7ba12457a0fffb4532affad834c042792a2f1be4aad",
+    "uv.lock": "c0a89c254a73ed50920c8771d38cfe3ed53fa1cf4e9fe336c0a31ebe96d1add3"
+  },
+  "source_tree_sha256": "c3db517868d17d60771c49088c07dad43ef4350d349a6915b649600e1789004d",
+  "python313_status": "PASS",
+  "note": "Original staging commands use portable path placeholders. The 3.13 suite ran on the checkout. Provider qualification remains open.",
+  "tests_py313": 33
+}

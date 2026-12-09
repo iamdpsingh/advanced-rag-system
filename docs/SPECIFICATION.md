@@ -15,7 +15,7 @@ Versioned Documents (Text/MD/JSON/XML) -> Injection Scanner & Provenance Chunker
 ## Measurable Acceptance Criteria
 
 1. **Lifecycle & Provenance:** Every chunk records `(doc_id, version, collection, source_uri, published_at, char_start, char_end, sha256)`; document updates supersede prior versions and deletions purge chunks and invalidate caches.
-2. **Access Isolation:** Collection-level RBAC enforces ACL filtering before retrieval, reranking, and cache lookup; cross-collection leakage is impossible by construction.
+2. **Access Isolation:** Collection-level RBAC enforces ACL filtering before retrieval, reranking, and cache lookup; explicit empty entitlements deny access and regression tests verify collection isolation.
 3. **Adversarial & Grounding Gates:** Prompt-injection payloads (`ignore previous instructions`, system-prompt overrides, secret exfiltration patterns) are flagged/quarantined; unanswerable queries abstain cleanly; conflicting numeric claims across sources are surfaced explicitly.
 4. **Evaluation Thresholds (`scripts/benchmark.py`):** On the frozen annotated evaluation suite, `Recall@3 >= 0.85`, `MRR >= 0.75`, `Abstention Accuracy == 1.0`, `Conflict Detection == 1.0`, and `ACL Isolation == 1.0`.
 

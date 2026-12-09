@@ -1,16 +1,18 @@
 """Grounded answer synthesis, numeric/claim conflict detection, freshness, and abstention."""
 
 import json
+import math
 import re
 
 from .ingestion import delete_document, ingest_document
-from .retrieval import retrieve_hybrid
+from .retrieval import rank_snapshot, retrieval_snapshot
 from .security import (
     RAGDatabase,
     RAGError,
     canonical_json,
     detect_prompt_injection,
     now_utc,
+    parse_utc,
     sha256_hex,
 )
 
@@ -68,9 +70,28 @@ class RAGPipeline:
         top_k: int = 5,
         min_confidence: float = 0.20,
         as_of_cutoff: str | None = None,
+        as_of: str | None = None,
     ) -> dict:
-        if not question or not question.strip():
-            raise RAGError("Nonempty question required")
+        if not isinstance(question, str) or not question.strip() or len(question) > 2000:
+            raise RAGError("Question must contain 1–2000 characters")
+        if (
+            isinstance(top_k, bool)
+            or not isinstance(top_k, int)
+            or not 1 <= top_k <= 20
+            or isinstance(min_confidence, bool)
+            or not isinstance(min_confidence, (int, float))
+            or not math.isfinite(min_confidence)
+            or not 0 <= min_confidence <= 1
+        ):
+            raise RAGError("Invalid query budget/confidence")
+        if allowed_collections is None and actor != "admin":
+            raise RAGError("Explicit collection permissions required for this principal")
+        effective_cutoff = parse_utc(as_of or now_utc())
+        if effective_cutoff > parse_utc(now_utc()):
+            raise RAGError("Future query cutoff is not available")
+        cutoff_text = effective_cutoff.isoformat().replace("+00:00", "Z")
+        if as_of_cutoff is not None:
+            as_of_cutoff = parse_utc(as_of_cutoff).isoformat().replace("+00:00", "Z")
         if detect_prompt_injection(question):
             with self.db.transaction() as db:
                 self.db.append_audit(
@@ -89,9 +110,17 @@ class RAGPipeline:
                 "cache_hit": False,
             }
 
-        acl = sorted(set(allowed_collections or ["*"]))
+        if allowed_collections is not None and (
+            not isinstance(allowed_collections, list)
+            or any(not isinstance(c, str) for c in allowed_collections)
+        ):
+            raise RAGError("Explicit collection permission list required")
+        acl = sorted(set(["*"] if allowed_collections is None else allowed_collections))
         acl_digest = sha256_hex(acl)
 
+        index_version, admitted, snapshot_sha = retrieval_snapshot(
+            self.db, allowed_collections=acl, collection_filter=collection_filter, as_of=cutoff_text
+        )
         with self.db.transaction() as db:
             ver_row = db.execute(
                 "SELECT value FROM meta_state WHERE key='index_version'"
@@ -100,6 +129,9 @@ class RAGPipeline:
             cache_key = sha256_hex(
                 {
                     "q": question.strip(),
+                    "actor": actor,
+                    "as_of": None if as_of is None else cutoff_text,
+                    "snapshot": snapshot_sha,
                     "acl": acl_digest,
                     "filter": collection_filter,
                     "top_k": top_k,
@@ -115,21 +147,16 @@ class RAGPipeline:
             if cached:
                 out = json.loads(cached[0])
                 out["cache_hit"] = True
+                out["as_of"] = cutoff_text
                 return out
 
-        index_version, hits = retrieve_hybrid(
-            self.db,
-            question,
-            allowed_collections=acl,
-            top_k=top_k,
-            collection_filter=collection_filter,
-        )
+        hits = rank_snapshot(question, admitted, top_k=top_k)
 
         # Freshness evaluation
         stale_warnings = []
         fresh_hits = []
         for h in hits:
-            if as_of_cutoff and h["published_at"] < as_of_cutoff:
+            if as_of_cutoff and parse_utc(h["published_at"]) < parse_utc(as_of_cutoff):
                 stale_warnings.append({"doc_id": h["doc_id"], "published_at": h["published_at"]})
             fresh_hits.append(h)
 
@@ -156,6 +183,7 @@ class RAGPipeline:
                     "collection": h["collection"],
                     "source_uri": h["source_uri"],
                     "published_at": h["published_at"],
+                    "ingested_at": h["ingested_at"],
                     "char_start": h["char_start"],
                     "char_end": h["char_end"],
                     "chunk_sha256": h["chunk_sha256"],
@@ -182,6 +210,12 @@ class RAGPipeline:
                 "cache_hit": False,
             }
 
+        result.update(
+            knowledge_mode="SYSTEM_KNOWN",
+            as_of=cutoff_text,
+            evidence_snapshot_sha256=snapshot_sha,
+            generated_at=now_utc(),
+        )
         with self.db.transaction() as db:
             db.execute(
                 "INSERT OR REPLACE INTO answer_cache VALUES (?,?,?,?,?)",

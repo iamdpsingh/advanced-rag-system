@@ -5,13 +5,14 @@ import re
 from typing import Literal
 
 import defusedxml.ElementTree as ET
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .security import (
     RAGDatabase,
     RAGError,
     detect_prompt_injection,
     now_utc,
+    parse_utc,
     sha256_hex,
 )
 
@@ -30,6 +31,11 @@ class DocumentInput(BaseModel):
     content: str = Field(min_length=1, max_length=500_000)
     chunk_size: int = Field(default=400, ge=80, le=2000)
     chunk_overlap: int = Field(default=60, ge=0, le=400)
+
+    @field_validator("published_at")
+    @classmethod
+    def utc_publication(cls, value):
+        return parse_utc(value).isoformat().replace("+00:00", "Z")
 
 
 def parse_document_text(fmt: str, content: str) -> str:
@@ -87,7 +93,10 @@ def chunk_text(text: str, *, chunk_size: int, chunk_overlap: int) -> list[tuple[
 
 def ingest_document(db_wrapper: RAGDatabase, doc_data: dict, *, actor: str = "admin") -> dict:
     """Ingest or update a document version; quarantine injection payloads; invalidate cache."""
-    doc = DocumentInput.model_validate(doc_data)
+    try:
+        doc = DocumentInput.model_validate(doc_data)
+    except ValidationError as exc:
+        raise RAGError("Invalid document schema or availability metadata") from exc
     hits = detect_prompt_injection(doc.content)
     raw_sha = sha256_hex(doc.content.encode("utf-8"))
     if hits:

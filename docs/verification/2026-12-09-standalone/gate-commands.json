@@ -1,0 +1,55 @@
+{
+  "repository_name": "advanced-rag-system",
+  "steps": [
+    {
+      "check": "lint",
+      "command": [
+        "$PROJECT/.venv/bin/ruff",
+        "check",
+        "."
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "format",
+      "command": [
+        "$PROJECT/.venv/bin/ruff",
+        "format",
+        "--check",
+        "."
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "smoke",
+      "command": [
+        "$PROJECT/.venv/bin/python",
+        "scripts/smoke.py"
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "benchmark",
+      "command": [
+        "$PROJECT/.venv/bin/python",
+        "scripts/benchmark.py"
+      ],
+      "exit_code": 0
+    },
+    {
+      "check": "build",
+      "command": [
+        "$WORKSPACE/option-pricer/.venv/bin/python",
+        "-m",
+        "hatchling",
+        "build",
+        "-t",
+        "wheel",
+        "-t",
+        "sdist"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "status": "PASS"
+}

@@ -1,0 +1,117 @@
+FFFFFFFF                                                                 [100%]
+=================================== FAILURES ===================================
+______ test_empty_acl_never_means_every_collection_even_after_warm_cache _______
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x10cda8ad0>, ['2026-01-02T00:00:00Z'])
+
+    def test_empty_acl_never_means_every_collection_even_after_warm_cache(pipeline):
+        rag,_=pipeline;rag.ingest(doc())
+        assert rag.query('risk capital ratio',allowed_collections=['finance'])['citations']
+        result=rag.query('risk capital ratio',allowed_collections=[])
+>       assert result['abstained'] and not result['citations']
+E       assert (False)
+
+tests/test_temporal_access.py:25: AssertionError
+________ test_actual_as_of_excludes_late_publication_before_vector_fit _________
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x10cd91e50>, ['2026-01-02T00:00:00Z'])
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10cd91f70>
+
+    def test_actual_as_of_excludes_late_publication_before_vector_fit(pipeline,monkeypatch):
+        rag,clock=pipeline;rag.ingest(doc())
+        rag.ingest(doc('future',text='PRIVATE_FUTURE ratio is 99 percent',published='2026-02-01T00:00:00Z'))
+        import advanced_rag_system.retrieval as retrieval
+        original=retrieval.semantic_cosine_scores
+        def checked(question,texts):
+            assert all('PRIVATE_FUTURE' not in t for t in texts)
+            return original(question,texts)
+        monkeypatch.setattr(retrieval,'semantic_cosine_scores',checked)
+>       result=rag.query('risk capital ratio',allowed_collections=['finance'],as_of='2026-01-03T00:00:00Z')
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: RAGPipeline.query() got an unexpected keyword argument 'as_of'
+
+tests/test_temporal_access.py:37: TypeError
+_______________ test_late_capture_never_backdated_to_publication _______________
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x10cdabc50>, ['2026-02-01T00:00:00Z'])
+
+    def test_late_capture_never_backdated_to_publication(pipeline):
+        rag,clock=pipeline;clock[0]='2026-02-01T00:00:00Z';rag.ingest(doc())
+>       result=rag.query('risk capital ratio',allowed_collections=['finance'],as_of='2026-01-03T00:00:00Z')
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: RAGPipeline.query() got an unexpected keyword argument 'as_of'
+
+tests/test_temporal_access.py:43: TypeError
+_____ test_historical_revision_and_current_delete_or_permission_revocation _____
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x10cda8d40>, ['2026-02-02T00:00:00Z'])
+
+    def test_historical_revision_and_current_delete_or_permission_revocation(pipeline):
+        rag,clock=pipeline;rag.ingest(doc())
+        clock[0]='2026-02-02T00:00:00Z';rag.ingest(doc(text='risk capital ratio is 14 percent',published='2026-02-01T00:00:00Z'))
+>       old=rag.query('risk capital ratio',allowed_collections=['finance'],as_of='2026-01-03T00:00:00Z')
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: RAGPipeline.query() got an unexpected keyword argument 'as_of'
+
+tests/test_temporal_access.py:50: TypeError
+________ test_dated_cache_not_shared_across_actor_cutoff_or_entitlement ________
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x107109dc0>, ['2026-01-02T00:00:00Z'])
+
+    def test_dated_cache_not_shared_across_actor_cutoff_or_entitlement(pipeline):
+        rag,_=pipeline;rag.ingest(doc())
+        args=dict(allowed_collections=['finance'],as_of='2026-01-03T00:00:00Z')
+>       assert not rag.query('risk capital ratio',actor='one',**args)['cache_hit']
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: RAGPipeline.query() got an unexpected keyword argument 'as_of'
+
+tests/test_temporal_access.py:63: TypeError
+__________________ test_cutoff_requires_aware_utc[2026-01-01] __________________
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x10cdaa8a0>, ['2026-01-02T00:00:00Z'])
+when = '2026-01-01'
+
+    @pytest.mark.parametrize('when',['2026-01-01','2026-01-01T01:00:00+01:00','nonsense'])
+    def test_cutoff_requires_aware_utc(pipeline,when):
+        rag,_=pipeline
+        with pytest.raises((ValueError,RAGError)):
+>           rag.query('risk',allowed_collections=['finance'],as_of=when)
+E           TypeError: RAGPipeline.query() got an unexpected keyword argument 'as_of'
+
+tests/test_temporal_access.py:74: TypeError
+__________ test_cutoff_requires_aware_utc[2026-01-01T01:00:00+01:00] ___________
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x10cda9940>, ['2026-01-02T00:00:00Z'])
+when = '2026-01-01T01:00:00+01:00'
+
+    @pytest.mark.parametrize('when',['2026-01-01','2026-01-01T01:00:00+01:00','nonsense'])
+    def test_cutoff_requires_aware_utc(pipeline,when):
+        rag,_=pipeline
+        with pytest.raises((ValueError,RAGError)):
+>           rag.query('risk',allowed_collections=['finance'],as_of=when)
+E           TypeError: RAGPipeline.query() got an unexpected keyword argument 'as_of'
+
+tests/test_temporal_access.py:74: TypeError
+___________________ test_cutoff_requires_aware_utc[nonsense] ___________________
+
+pipeline = (<advanced_rag_system.answering.RAGPipeline object at 0x10cda95b0>, ['2026-01-02T00:00:00Z'])
+when = 'nonsense'
+
+    @pytest.mark.parametrize('when',['2026-01-01','2026-01-01T01:00:00+01:00','nonsense'])
+    def test_cutoff_requires_aware_utc(pipeline,when):
+        rag,_=pipeline
+        with pytest.raises((ValueError,RAGError)):
+>           rag.query('risk',allowed_collections=['finance'],as_of=when)
+E           TypeError: RAGPipeline.query() got an unexpected keyword argument 'as_of'
+
+tests/test_temporal_access.py:74: TypeError
+=========================== short test summary info ============================
+FAILED tests/test_temporal_access.py::test_empty_acl_never_means_every_collection_even_after_warm_cache
+FAILED tests/test_temporal_access.py::test_actual_as_of_excludes_late_publication_before_vector_fit
+FAILED tests/test_temporal_access.py::test_late_capture_never_backdated_to_publication
+FAILED tests/test_temporal_access.py::test_historical_revision_and_current_delete_or_permission_revocation
+FAILED tests/test_temporal_access.py::test_dated_cache_not_shared_across_actor_cutoff_or_entitlement
+FAILED tests/test_temporal_access.py::test_cutoff_requires_aware_utc[2026-01-01]
+FAILED tests/test_temporal_access.py::test_cutoff_requires_aware_utc[2026-01-01T01:00:00+01:00]
+FAILED tests/test_temporal_access.py::test_cutoff_requires_aware_utc[nonsense]
+8 failed in 0.84s

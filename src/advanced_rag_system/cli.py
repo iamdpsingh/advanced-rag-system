@@ -23,6 +23,7 @@ def main():
     p.add_argument("--out")
     p.add_argument("--doc-id")
     p.add_argument("--question")
+    p.add_argument("--as-of")
     p.add_argument("--collection")
     p.add_argument("--port", type=int, default=8082)
     args = p.parse_args()
@@ -39,7 +40,7 @@ def main():
         elif args.command == "delete":
             result = rag.delete(args.doc_id)
         elif args.command == "query":
-            result = rag.query(args.question, collection_filter=args.collection)
+            result = rag.query(args.question, collection_filter=args.collection, as_of=args.as_of)
         elif args.command == "audit":
             result = verify_audit_chain(db)
         elif args.command == "backup":

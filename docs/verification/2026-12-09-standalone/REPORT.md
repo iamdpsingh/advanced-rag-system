@@ -1,0 +1,11 @@
+# Standalone-first verification — component 82
+
+Date: 2026-12-09, Asia/Kolkata. Actual base `313855e5a104961bf8b7c40a61d758f88dc35420`. Full project acceptance **OPEN**; user priority is completing all 15 standalone projects 81–95 with documentation before ArthaVenture, using free-only local/provider paths.
+
+Python 3.12 software verification: **33 tests passed**, **91.73% statement coverage**. Exact changed-source hashes and observed gate commands are in [checks.json](checks.json). The Python 3.13 suite also passed with the same test count. See [the checkout run](tests313.log). Live-source qualification remains open.
+
+Locked dependency graphs were inspected. Project 81 changes only its own release version; project 82 adds an explicit requirement on its already-locked Starlette middleware dependency and changes its own version. No third-party package pin or hash was upgraded. Offline lock checks pass for 81/82. Lint/format, smoke, frozen benchmarks and wheel/sdist construction passed at the recorded commands; 81 also passed its existing operational/recovery drills. The build uses an already-installed Hatchling environment, not a hidden runtime dependency on another project. Installed package use must be verified separately before claiming an isolated-install gate.
+
+Project 81's exact execution audit is separate from the legacy scientific weight-based paper loop; automatic migration remains required. Project 82 fixes the reproduced empty-collection access defect and introduces actual publication/local-ingestion cutoff admission before vector fitting/cache. Its initial eight regression failures are retained; seven covered missing temporal/validation behavior and one exposed the existing empty-ACL leak. The existing freshness-warning field keeps its legacy meaning. Current deletion/revocation blocks historical source revival. Project 83's 29-test local v1 baseline is recorded against actual source, without asserting that every domain/security/operating gate is closed.
+
+No paid endpoint, provider account, API key, production exposure, deployment or trading action was used. Data/model rights, free-source capture/coverage, independent domain/model quality, security/recovery at the supported operating scale and full documentation remain acceptance obligations. ArthaVenture is on hold.
