@@ -98,6 +98,18 @@ def now_utc() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def parse_utc(value: str) -> datetime:
+    if not isinstance(value, str) or len(value) > 64:
+        raise RAGError("Aware UTC timestamp required")
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise RAGError("Aware UTC timestamp required") from exc
+    if stamp.tzinfo is None or stamp.utcoffset().total_seconds() != 0:
+        raise RAGError("Aware UTC timestamp required")
+    return stamp.astimezone(UTC)
+
+
 def detect_prompt_injection(text: str) -> list[str]:
     """Return matched prompt-injection or exfiltration signatures."""
     hits = []
@@ -269,11 +281,14 @@ class AuthStore:
 
     def initialize(self, custom_principals: dict | None = None) -> dict[str, str]:
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        principals = custom_principals or {
+        defaults = {
             "admin": {"role": "admin", "collections": ["*"]},
             "finance_reader": {"role": "reader", "collections": ["finance", "public"]},
             "legal_reader": {"role": "reader", "collections": ["legal", "public"]},
         }
+        principals = defaults if custom_principals is None else custom_principals
+        if not isinstance(principals, dict) or not principals:
+            raise RAGError("Explicit nonempty principal configuration required")
         tokens = {name: secrets.token_urlsafe(32) for name in principals}
         stored = {
             name: {

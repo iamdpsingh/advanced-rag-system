@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "advanced-rag-system"
-version = "0.2.0"
+version = "0.3.0"
 description = "Component 82: Standalone Advanced RAG System with hybrid BM25+semantic retrieval, reranking, collection ACLs, conflict/abstention gating, and provenance"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -14,6 +14,7 @@ authors = [{name = "Dhruv Pratap Singh"}]
 dependencies = [
     "defusedxml>=0.7.1,<1",
     "fastapi>=0.115,<1",
+    "starlette>=1.6,<2",
     "httpx>=0.28,<1",
     "numpy>=2.2,<3",
     "pydantic>=2.12,<3",

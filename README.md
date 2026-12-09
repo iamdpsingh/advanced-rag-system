@@ -26,3 +26,7 @@ uv run python scripts/benchmark.py
 Owned and maintained by **Dhruv Pratap Singh**. [GitHub](https://github.com/iamdpsingh) · [LinkedIn](https://in.linkedin.com/in/dhruvpratapsingh30) · [Portfolio](https://iamdpsingh.vercel.app/).
 
 [MIT License](LICENSE).
+
+## Time-aware and fail-closed source access (v0.3)
+
+[Source/time admission](docs/TEMPORAL_RETRIEVAL.md) describes explicit empty entitlements, source filtering before ranking/cache lookup, historical version selection, current deletion/revocation protection, principal/snapshot-bound caches and request/privacy limits. Use `as_of` for an upper knowledge cutoff; the older `as_of_cutoff` remains a minimum-freshness warning. Local extractive research needs no paid service.

@@ -1,6 +1,6 @@
 # Advanced RAG System — full-project requirements
 
-Status: a bounded v0.2 implementation exists and software gates pass; broader full-project acceptance remains pending. These requirements are not a certification of completion. See the central 2026-12-05 defect-fix verification for exact tested sources and supported limits.
+Status: an in-progress v0.3 local release has verified software increments; broader full-project acceptance remains pending. These requirements are not a certification of completion. See the central 2026-12-05 defect-fix verification for exact tested sources and supported limits.
 
 ## Product capability
 

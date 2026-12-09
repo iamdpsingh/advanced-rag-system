@@ -1,6 +1,7 @@
 """Backup validation must complete before healthy live data can be replaced."""
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -20,17 +21,17 @@ def test_invalid_backup_preserves_live_state(tmp_path, damage):
         db.append_audit(conn, actor="admin", action="newer", detail={})
     path = backup / "rag.db.bak"
     if damage == "audit":
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute("UPDATE audit_events SET action='tampered'")
     elif damage == "key":
         (backup / "audit.key.bak").write_bytes(b"wrong-key")
     elif damage == "bytes":
         path.write_bytes(b"not a SQLite database")
     elif damage == "version":
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute("PRAGMA user_version=99")
     elif damage == "schema":
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute("CREATE TABLE unexpected(x)")
     elif damage == "missing":
         path.unlink()

@@ -9,7 +9,7 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-from .security import RAGDatabase
+from .security import RAGError, now_utc, parse_utc, sha256_hex
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -48,6 +48,9 @@ def semantic_cosine_scores(query: str, texts: list[str]) -> np.ndarray:
     if not texts:
         return np.zeros(0, dtype=float)
     vec = TfidfVectorizer(ngram_range=(1, 2), min_df=1, sublinear_tf=True)
+    analyzer = vec.build_analyzer()
+    if not any(analyzer(text) for text in texts):
+        return np.zeros(len(texts), dtype=float)
     doc_mat = vec.fit_transform(texts)
     q_mat = vec.transform([query])
     tfidf_sim = np.asarray(cosine_similarity(q_mat, doc_mat)).ravel()
@@ -62,33 +65,118 @@ def semantic_cosine_scores(query: str, texts: list[str]) -> np.ndarray:
     return tfidf_sim
 
 
-def retrieve_hybrid(
-    db_wrapper: RAGDatabase,
-    query: str,
-    *,
-    allowed_collections: list[str],
-    top_k: int = 5,
-    collection_filter: str | None = None,
-) -> tuple[int, list[dict]]:
-    """Retrieve and rerank ACL-permitted active chunks via BM25 + semantic RRF."""
-    with db_wrapper.transaction() as db:
-        ver_row = db.execute("SELECT value FROM meta_state WHERE key='index_version'").fetchone()
-        index_version = int(ver_row[0]) if ver_row else 1
-        rows = db.execute("SELECT * FROM chunks WHERE active=1 ORDER BY chunk_id").fetchall()
+def retrieval_snapshot(db_wrapper, *, allowed_collections, collection_filter=None, as_of=None):
+    """Read only currently authorized source content eligible by publication AND capture.
 
-    allow_all = "*" in allowed_collections
+    Current deletion/collection restrictions take precedence over historical replay.
+    Metadata and chunks come from one SQLite read snapshot, before any model fit/cache.
+    """
+    if (
+        not isinstance(allowed_collections, list)
+        or len(allowed_collections) > 1000
+        or any(
+            not isinstance(c, str) or (c != "*" and not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", c))
+            for c in allowed_collections
+        )
+    ):
+        raise RAGError("Explicit valid collection permissions required")
+    if collection_filter is not None and not re.fullmatch(
+        r"[a-z][a-z0-9_-]{0,63}", collection_filter
+    ):
+        raise RAGError("Invalid collection filter")
+    cutoff = parse_utc(as_of or now_utc())
     permitted = []
-    for r in rows:
-        col = r["collection"]
-        if not allow_all and col not in allowed_collections:
-            continue
-        if collection_filter is not None and col != collection_filter:
-            continue
-        permitted.append(dict(r))
+    total_bytes = 0
+    with db_wrapper.transaction() as db:
+        row = db.execute("SELECT value FROM meta_state WHERE key='index_version'").fetchone()
+        index_version = int(row[0]) if row else 1
+        if not allowed_collections:
+            return index_version, [], sha256_hex([])
+        conditions = ["active=1"]
+        args = []
+        if "*" not in allowed_collections:
+            conditions.append("collection IN (" + ",".join("?" for _ in allowed_collections) + ")")
+            args.extend(allowed_collections)
+        if collection_filter is not None:
+            conditions.append("collection=?")
+            args.append(collection_filter)
+        sql = (
+            "SELECT doc_id,collection FROM documents WHERE "  # noqa: S608 -- fixed SQL clauses, bound source values
+            + " AND ".join(conditions)
+            + " ORDER BY doc_id LIMIT 2001"
+        )  # noqa: S608 -- only fixed clauses/placeholders; all source values are bound
+        current = db.execute(sql, args).fetchall()
+        if len(current) > 2000:
+            raise RAGError("Authorized retrieval document budget exceeded")
+        for header in current:
+            versions = db.execute(
+                "SELECT version,collection,published_at,created_at FROM documents WHERE doc_id=? ORDER BY version DESC LIMIT 1001",
+                (header["doc_id"],),
+            ).fetchall()
+            if len(versions) > 1000:
+                raise RAGError("Authorized version-history budget exceeded")
+            chosen = None
+            for version in versions:
+                try:
+                    available = max(
+                        parse_utc(version["published_at"]), parse_utc(version["created_at"])
+                    )
+                except RAGError:
+                    continue  # Legacy invalid availability is never treated as eligible evidence.
+                if available <= cutoff:
+                    chosen = version
+                    break
+            if chosen is None:
+                continue
+            if (
+                "*" not in allowed_collections and chosen["collection"] not in allowed_collections
+            ) or (collection_filter is not None and chosen["collection"] != collection_filter):
+                continue
+            rows = db.execute(
+                "SELECT * FROM chunks WHERE doc_id=? AND version=? ORDER BY chunk_idx",
+                (header["doc_id"], chosen["version"]),
+            ).fetchall()
+            for record in rows:
+                body = record["text"].encode("utf-8")
+                total_bytes += len(body)
+                if len(permitted) >= 2000 or total_bytes > 8_000_000:
+                    raise RAGError("Authorized retrieval text budget exceeded")
+                if record["chunk_sha256"] != sha256_hex(body):
+                    raise RAGError("Evidence chunk integrity failed")
+                if (
+                    record["collection"] != chosen["collection"]
+                    or record["published_at"] != chosen["published_at"]
+                ):
+                    raise RAGError("Evidence source metadata integrity failed")
+                permitted.append({**dict(record), "ingested_at": chosen["created_at"]})
+    fingerprint = sha256_hex(
+        [
+            {
+                k: row[k]
+                for k in ["chunk_id", "chunk_sha256", "collection", "published_at", "ingested_at"]
+            }
+            for row in permitted
+        ]
+    )
+    return index_version, permitted, fingerprint
 
+
+def retrieve_hybrid(
+    db_wrapper, query, *, allowed_collections, top_k=5, collection_filter=None, as_of=None
+):
+    version, rows, _ = retrieval_snapshot(
+        db_wrapper,
+        allowed_collections=allowed_collections,
+        collection_filter=collection_filter,
+        as_of=as_of,
+    )
+    return version, rank_snapshot(query, rows, top_k=top_k)
+
+
+def rank_snapshot(query, permitted, *, top_k=5):
+    """Rank a previously admitted snapshot; no source acquisition or permission grant."""
     if not permitted:
-        return index_version, []
-
+        return []
     texts = [r["text"] for r in permitted]
     q_toks = tokenize(query)
     doc_toks = [tokenize(t) for t in texts]
@@ -123,4 +211,4 @@ def retrieve_hybrid(
         )
 
     scored.sort(key=lambda x: (-x["score"], x["chunk_id"]))
-    return index_version, scored[:top_k]
+    return scored[:top_k]
