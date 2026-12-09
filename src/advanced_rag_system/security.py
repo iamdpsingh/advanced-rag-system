@@ -135,6 +135,10 @@ class RAGDatabase:
         if self.db_path.is_symlink():
             raise RAGError("Symlink database rejected")
         fresh = not self.db_path.exists()
+        if self.root.is_symlink() or self.hmac_key_path.is_symlink() or self.db_path.is_symlink():
+            raise RAGError("Workspace symlink rejected")
+        if fresh == self.hmac_key_path.exists():
+            raise RAGError("Incomplete database/key pair. Recover the original workspace.")
         if fresh:
             fd = os.open(self.db_path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             os.close(fd)
@@ -146,7 +150,7 @@ class RAGDatabase:
             )
             with os.fdopen(fd, "wb") as f:
                 f.write(secrets.token_bytes(32))
-        self._hmac_key = self.hmac_key_path.read_bytes()
+        self._hmac_key = self._read_key()
         with closing(sqlite3.connect(self.db_path)) as db:
             if fresh:
                 db.executescript(SCHEMA)
@@ -156,10 +160,32 @@ class RAGDatabase:
             if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                 raise RAGError("Incompatible RAG schema version")
 
+    def _read_key(self):
+        path = self.hmac_key_path
+        if self.root.is_symlink() or path.is_symlink() or not path.is_file():
+            raise RAGError("Private audit key required")
+        info = path.stat()
+        if info.st_mode & 0o077 or info.st_size != 32:
+            raise RAGError("Invalid audit key mode or size")
+        with path.open("rb") as stream:
+            key = stream.read(33)
+        if len(key) != 32:
+            raise RAGError("Invalid audit key")
+        return key
+
+    def _check_storage(self):
+        if (
+            self.db_path.is_symlink()
+            or not self.db_path.is_file()
+            or self.db_path.stat().st_mode & 0o077
+        ):
+            raise RAGError("Database security invariant violated")
+        if not hmac.compare_digest(self._read_key(), self._hmac_key):
+            raise RAGError("Audit key changed while workspace was open")
+
     @contextmanager
     def transaction(self):
-        if self.db_path.is_symlink() or self.db_path.stat().st_mode & 0o077:
-            raise RAGError("Database permissions violated")
+        self._check_storage()
         with closing(sqlite3.connect(self.db_path, timeout=10)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
@@ -191,8 +217,11 @@ class RAGDatabase:
         )
 
     def backup(self, dest_dir: str | Path) -> dict:
+        self._check_storage()
         dest = Path(dest_dir)
-        dest.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if dest.is_symlink() or dest.exists():
+            raise RAGError("Backup requires a new directory")
+        dest.mkdir(parents=True, mode=0o700)
         bak_db = dest / "rag.db.bak"
         bak_key = dest / "audit.key.bak"
         with closing(sqlite3.connect(self.db_path)) as src, closing(sqlite3.connect(bak_db)) as dst:
@@ -208,11 +237,16 @@ class RAGDatabase:
         The existing audit key stays in place. Cross-workspace/key rotation restores
         are rejected rather than attempting a non-atomic two-file replacement.
         """
+        self._check_storage()
         src_dir = Path(backup_dir)
+        if src_dir.is_symlink():
+            raise RAGError("Backup directory symlink rejected")
         bak_db = src_dir / "rag.db.bak"
         bak_key = src_dir / "audit.key.bak"
         if any(p.is_symlink() or not p.is_file() for p in (bak_db, bak_key)):
             raise RAGError("Missing backup files")
+        if bak_key.stat().st_size != 32 or bak_key.stat().st_mode & 0o077:
+            raise RAGError("Invalid backup key")
         backup_key = bak_key.read_bytes()
         if not hmac.compare_digest(backup_key, self._hmac_key):
             raise RAGError("Backup audit key does not match this workspace")
@@ -243,6 +277,7 @@ class RAGDatabase:
                             != expected.execute(schema_query).fetchall()
                         ):
                             raise RAGError("Incompatible backup schema")
+                stage.hmac_key_path.write_bytes(backup_key)
                 stage._hmac_key = backup_key
                 if not verify_audit_chain(stage)["valid"]:
                     raise RAGError("Backup audit chain integrity failure")

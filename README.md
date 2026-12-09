@@ -30,3 +30,11 @@ Owned and maintained by **Dhruv Pratap Singh**. [GitHub](https://github.com/iamd
 ## Time-aware and fail-closed source access (v0.3)
 
 [Source/time admission](docs/TEMPORAL_RETRIEVAL.md) describes explicit empty entitlements, source filtering before ranking/cache lookup, historical version selection, current deletion/revocation protection, principal/snapshot-bound caches and request/privacy limits. Use `as_of` for an upper knowledge cutoff; the older `as_of_cutoff` remains a minimum-freshness warning. Local extractive research needs no paid service.
+
+## Audit key recovery
+
+Create each backup in a new private directory. Reusing a destination or redirecting it through a symlink fails. Store backups securely because they include the audit key. A partial backup directory after an interruption should be set aside and a fresh destination used.
+
+The database and its original 32-byte key must stay together. If either is missing, stop the service and recover the original pair from trusted storage. Keep the key private (0600). Never substitute a newly generated key. An open session rejects key changes. Reopen and verify the audit chain after recovery. This check cannot authenticate a replacement database and key supplied together by a compromised host.
+
+Run `uv run --locked pytest tests/test_key_integrity.py tests/test_restore_regressions.py` for key-loss, permissions, overwrite and recovery checks.
